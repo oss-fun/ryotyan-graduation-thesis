@@ -1,0 +1,295 @@
+\chapter{提案手法}	% TODO: 章題を記入．題は任意．
+%TODO: 章の内容を記入．以下はサンプル．
+本章では, Zenoh-PicoアプリケーションをWasmへコンパイルし, Wasmランタイム上で動作させるための実装について述べる. 
+
+\section{概要}
+
+本研究では，軽量通信ミドルウェアである Zenoh-Pico を Wasm へコンパイルし，Wasm ランタイム上で動作させることにより，CPU アーキテクチャに依存しない通信実行環境の構築を目指す．
+これにより，異種アーキテクチャが混在するエッジ・クラウド環境においても，同一のバイナリを用いた通信ミドルウェアの実行を可能とする．
+
+一方で，WASI 環境では従来の Linux ネイティブ環境とは異なり，getaddrinfo，getifaddrs，if\_nametoindex などのネットワーク API や一部のソケットオプションが利用できない．そのため，本研究では Zenoh-Pico の通信基盤層に対して修正を施し，WASI 環境に適合させたZenoh-Pico on Wasm を実装した．
+本研究では，この Zenoh-Pico on Wasm とネイティブ版および AOT 版を比較対象とし，実行方式の違いが通信性能および資源消費に与える影響を評価する．
+
+\section{設計方針}
+
+提案手法では，Zenoh-Pico の通信基盤層を Wasm コンパイルの主対象とし，Wasm 実行環境においても TCP を用いた通信が成立することを最優先目標とする．
+このとき，アプリケーション層の処理内容や通信モデルは極力変更せず，実行環境の差異に起因する問題を通信基盤層の改変によって吸収する方針を採用した．
+
+WASI 環境では，名前解決，ネットワークインタフェース取得，一部のソケットオプションなどが利用できないため，本研究では以下の設計方針に基づいて Zenoh-Pico を改変した．
+
+ \begin{itemize}
+\item OS 依存 API に基づくエンドポイント生成を用いず，WASI 環境で利用可能な機構に基づいて通信初期化を行う
+\item ネットワークインタフェース情報に依存する処理を排除し，WASI 環境においても動作可能な構成とする
+\item Wasm ランタイム上で TCP 通信が成立する最小構成を明確化し，余分な機能への依存を避ける
+\end{itemize}
+
+これにより，WASI の制約下においても Zenoh-Pico を通信ミドルウェアとして利用可能な実行基盤を構築する．
+
+\section{システム構成}
+
+提案手法では，Wasm コンパイルを行った Zenoh-Pico を Wasm 仮想マシン上で動作させ，同一のアプリケーションからネイティブ版 Zenoh-Pico および AOT コンパイル版 Zenoh-Pico を利用する構成を採用する．
+すべての構成において通信経路およびアプリケーション構造を統一し，実行方式の違いのみが測定結果に影響する実験環境を構築する．
+
+Zenoh-Pico on Wasmは，通信処理を Wasm ランタイム上で実行しつつ，外部ネットワークとの接続は WASI を介して行う．これにより，アプリケーションから見た API 構造を維持したまま，通信基盤のみを Wasm 実行環境へ分離した構成となる．
+本構成により，CPU アーキテクチャに依存しない通信実行環境を実現するとともに，Wasm コンパイルに伴う性能特性を体系的に評価可能とする．
+
+
+\chapter{実装}
+本章では，リソース制約のあるエッジデバイス上でも動作するZenoh-PicoのWasmアプリケーション化対応実装について述べる．
+
+本研究では，Zenoh-Pico をWasm環境上で動作させるため，主に OS 依存層である
+\texttt{system.c} および \texttt{network.c} に対して改変を行った．
+
+これらのファイルは，Zenoh-Pico におけるスレッド制御，乱数生成，時刻取得，およびソケット通信など，
+プラットフォーム依存機構を集約した実装であり，Linux 向け実装のままでは Wasm 環境で動作しない．
+そこで，本研究では Wasm ランタイムが提供する API に基づき，以下の対応を行った．
+
+
+\section{system.c に対する改変内容}
+
+\texttt{system.c} では，主に乱数生成機構およびスレッド制御機構に対する修正を行った．
+ネイティブ版では Linux 依存の \texttt{getrandom()} などの OS 乱数 API を用いていたが，
+\texttt{getrandom()}などを提供する\texttt{sys/random.h}はLinuxOSから提供されるヘッダーのため，Wasm 環境（WASI）ではこれらが利用できない．
+そのためWasm 環境向けには\texttt{sys/random.h}のincludeを省いた．
+
+また，\texttt{srand()}を用いることで，擬似乱数生成器の初期化処理を追加し，Wasm 環境においても Zenoh ID 等の生成が可能となるよう対応した（ソースコード5.1）．
+
+\begin{lstlisting}[caption=乱数初期化処理,label=rand3]{thbp}
+// 乱数の初期化フラグと初期化関数
+static int _z_rand_seeded = 0;
+static void _z_check_seed(void) {
+    if (!_z_rand_seeded) {
+        // 現在時刻をシードにして、毎回違う乱数が出るようにする
+        srand((unsigned int)time(NULL)); 
+        _z_rand_seeded = 1;
+    }
+}
+\end{lstlisting}
+
+\texttt{getrandom()}を用いた乱数生成関数は，該当箇所（ソースコード5.2，ソースコード5.4）を前述の初期化処理に置き換えることで，各bit数（8，16，32，64）の乱数生成機構を再現した（ソースコード5.2，ソースコード5.4）．
+
+
+\begin{lstlisting}[caption=z\_random\_u8 変更前,label=rand4]{thbp}
+uint8_t z_random_u8(void) {
+    uint8_t ret = 0;
+#if defined(ZENOH_LINUX)
+    while (getrandom(&ret, sizeof(uint8_t), 0) <= 0) {
+        ZP_ASM_NOP;
+    }
+#elif defined(ZENOH_MACOS) || defined(ZENOH_BSD)
+    ret = z_random_u32();
+#endif
+    return ret;
+}
+\end{lstlisting}
+
+\begin{lstlisting}[caption=z\_random\_u8 変更後,label=rand]{thbp}
+uint8_t z_random_u8(void) {
+    _z_check_seed();
+    return (uint8_t)rand();
+}
+\end{lstlisting}
+
+\begin{lstlisting}[caption=z\_random\_u64 変更前,label=rand9]{thbp}
+uint64_t z_random_u64(void) {
+    uint64_t ret = 0;
+#if defined(ZENOH_LINUX)
+    while (getrandom(&ret, sizeof(uint64_t), 0) <= 0) {
+        ZP_ASM_NOP;
+    }
+#elif defined(ZENOH_MACOS) || defined(ZENOH_BSD)
+    ret |= z_random_u32();
+    ret = ret << 32;
+    ret |= z_random_u32();
+#endif
+    return ret;
+}
+\end{lstlisting}
+
+\begin{lstlisting}[caption=z\_random\_u64 変更前,label=rand10]{thbp}
+uint64_t z_random_u64(void) {
+    _z_check_seed();
+    uint32_t low = (uint32_t)rand();
+    uint32_t high = (uint32_t)rand();
+    return ((uint64_t)high << 32) | low;
+}
+\end{lstlisting}
+
+さらに，ネイティブ環境では \texttt{pthread\_cancel()} や \texttt{pthread\_exit()} により
+スレッドの終了・キャンセルを行っていたが，
+本研究で用いた Wasm 実行環境ではこれらの機構が利用できない．
+そのため，Wasm 環境では該当関数を無効化し，API 互換性を維持したままビルドおよび実行が可能となるよう改変した．
+
+\begin{lstlisting}[caption=pthread\_cancel / pthread\_exit 変更前,label=pt]{thbp}
+z_result_t _z_task_cancel(_z_task_t *task) { _Z_CHECK_SYS_ERR(pthread_cancel(*task)); }
+
+void _z_task_exit(void) { pthread_exit(NULL); }
+\end{lstlisting}
+
+\begin{lstlisting}[caption=pthread\_cancel / pthread\_exit 変更後,label=pt2]{thbp}
+// ▼▼▼  pthread_cancel 無効化 ▼▼▼
+z_result_t _z_task_cancel(_z_task_t *task) {
+#ifdef __wasi__
+    (void)task; return _Z_RES_OK;
+#else
+    _Z_CHECK_SYS_ERR(pthread_cancel(*task));
+#endif
+}
+
+// pthread_exit 無効化 ▼▼▼
+void _z_task_exit(void) {
+#ifndef __wasi__
+    pthread_exit(NULL);
+#endif
+}
+\end{lstlisting}
+
+これらの対応により，Zenoh-Pico のシステム依存部を Wasm 実行環境に適応させ，
+アーキテクチャ非依存な実行を可能とした．
+
+\section{network.c に対する改変内容}
+
+network.c は Zenoh-Pico における通信機構を実装したモジュールであり，ソケット生成，接続処理，データ送受信処理，およびトランスポート初期化を担っている．ネイティブ版では Linux 環境を前提とし，\texttt{getaddrinfo} によるアドレス解決，\texttt{socket} / \texttt{bind} / \texttt{connect} / \texttt{listen} / \texttt{setsockopt} などの POSIX ソケット API を直接用いて通信処理を行っている．また，UDP マルチキャストを用いたノード探索機構に関する処理も含まれている．
+
+しかし，本研究で用いた WebAssembly 実行環境では，Linux が提供するソケット API を直接利用することができず，\texttt{getaddrinfo} や \texttt{ifaddrs} などの OS 依存 API が未実装である．さらに，UDP マルチキャスト通信が利用できない．そこで，本研究では network.c に対して Wasm 環境に適合させるための改変を行った．
+
+まず，ソケット生成および接続処理について，ネイティブ版で用いられていた \texttt{getaddrinfo} に基づく汎用的なアドレス解決を廃し，\texttt{inet\_pton} を用いて IPv4 の数値アドレスのみを受け付ける実装に変更した．これにより，ホスト名解決や IPv6 への対応は行わず，Wasm 環境で確実に動作する最小構成の TCP 接続処理を実装した．
+
+\begin{lstlisting}[caption=\_z\_create\_endpoint\_tcp 変更前,label=rand]{thbp}
+struct addrinfo hints;
+memset(&hints, 0, sizeof(hints));
+hints.ai_family   = PF_UNSPEC;  // Allow IPv4 or IPv6
+hints.ai_socktype = SOCK_STREAM;
+hints.ai_flags    = 0;
+hints.ai_protocol = IPPROTO_TCP;
+
+if (getaddrinfo(s_address, s_port, &hints, &ep->_iptcp) < 0) {
+    ret = _Z_ERR_GENERIC;
+}
+\end{lstlisting}
+
+\begin{lstlisting}[caption=\_z\_create\_endpoint\_tcp 変更後,label=rand11]{thbp}
+int port = atoi(s_port);
+
+// 2. IPアドレス変換 (IPv4のみ対応)
+struct in_addr ip_addr;
+if (inet_pton(AF_INET, s_address, &ip_addr) != 1) {
+    return _Z_ERR_GENERIC;
+}
+
+// 3. メモリ確保 (getaddrinfoの代わり)
+struct addrinfo *ai = (struct addrinfo *)calloc(1, sizeof(struct addrinfo));
+struct sockaddr_in *sa = (struct sockaddr_in *)calloc(1, sizeof(struct sockaddr_in));
+
+// 4. データセット
+sa->sin_family = AF_INET;
+sa->sin_port   = htons((uint16_t)port);
+sa->sin_addr   = ip_addr;
+
+ai->ai_family   = AF_INET;
+ai->ai_socktype = SOCK_STREAM;
+ai->ai_protocol = IPPROTO_TCP;
+ai->ai_addrlen  = sizeof(struct sockaddr_in);
+ai->ai_addr     = (struct sockaddr *)sa;
+
+ep->_iptcp = ai;
+\end{lstlisting}
+
+また，\texttt{getaddrinfo} でのメモリ確保を \texttt{addrinfo} 構造体の管理に代替したことで，メモリの解放も\texttt{freeaddrinfo()}ではなく\texttt{free()}に変更した．
+
+\begin{lstlisting}[caption=\_z\_free\_endpoint\_tcp 変更前,label=randa]{thbp}
+void _z_free_endpoint_tcp(_z_sys_net_endpoint_t *ep) { freeaddrinfo(ep->_iptcp); }
+\end{lstlisting}
+
+\begin{lstlisting}[caption=\_z\_free\_endpoint\_tcp 変更後,label=rand12]
+void _z_free_endpoint_tcp(_z_sys_net_endpoint_t *ep) {
+    if (ep->_iptcp) {
+        if (ep->_iptcp->ai_addr) {
+            free(ep->_iptcp->ai_addr);
+        }
+        free(ep->_iptcp);
+    }
+}
+\end{lstlisting}
+
+次に，TCP クライアント接続処理において，ネイティブ版で使用されていた各種 \texttt{setsockopt} 設定を削除し，ソケット生成後に明示的に \texttt{bind(0.0.0.0:0)} を行った上で \texttt{connect} を実行する構成へ変更した．これは，Wasm 環境においてソケットオプション設定が利用できず，また \texttt{bind} を行わない場合に接続が失敗する事例が確認されたためである．この変更により，Wasm 版では OS 依存のソケット設定に依らない接続処理を実現した．
+
+\begin{lstlisting}[caption=\_z\_free\_endpoint\_tcp 変更前,label=rand13]{thbp}
+setsockopt(... SO_RCVTIMEO ...)
+setsockopt(... SO_KEEPALIVE ...)
+setsockopt(... TCP_NODELAY ...)
+setsockopt(... SO_LINGER ...)
+
+for (it = rep._iptcp; it != NULL; it = it->ai_next) {
+    if (connect(sock->_fd, it->ai_addr, it->ai_addrlen) < 0) ...
+}
+\end{lstlisting}
+
+\begin{lstlisting}[caption=\_z\_free\_endpoint\_tcp  変更後,label=rand4]{thbp}
+// ▼▼▼ setsockopt は全削除 ▼▼▼
+
+struct sockaddr_in local_addr;
+memset(&local_addr, 0, sizeof(local_addr));
+local_addr.sin_family = AF_INET;
+local_addr.sin_addr.s_addr = 0; // INADDR_ANY
+local_addr.sin_port = 0;
+
+bind(sock->_fd, (struct sockaddr *)&local_addr, sizeof(local_addr)); 
+
+for (it = rep._iptcp; it != NULL; it = it->ai_next) {
+    if (connect(sock->_fd, it->ai_addr, it->ai_addrlen) < 0) ...
+}
+\end{lstlisting}
+
+
+
+さらに，UDP マルチキャストに基づく探索機構については，Wasm 環境で利用できないことから，関連する処理（インタフェース列挙，マルチキャスト参加処理，\texttt{if\_nametoindex} によるインタフェース解決など）を実質的に無効化した．Wasm 版では探索処理を行わず，あらかじめ指定された接続先に対して TCP により直接接続する方式に変更した．このため，本実装の Zenoh-Pico はclient構成として動作し，自律的なノード探索機能は備えていない．
+
+\begin{lstlisting}[caption=getifaddrs 変更前,label=rand8]{thbp}
+if (getifaddrs(&l_ifaddr) != -1) {
+  ...
+  if (_z_str_eq(tmp->ifa_name, iface) && tmp->ifa_addr->sa_family == sa_family) {
+     ... memcpy(*lsockaddr, tmp->ifa_addr, ...)
+  }
+}
+\end{lstlisting}
+
+\begin{lstlisting}[caption=getifaddrs 変更後,label=rand7]{thbp}
+#ifdef __wasi__
+    (void)iface;
+
+    // ダミーのローカルアドレス (0.0.0.0)
+    if (sa_family == AF_INET) {
+        *lsockaddr = (struct sockaddr *)z_malloc(sizeof(struct sockaddr_in));
+        ...
+        addr->sin_family = AF_INET;
+        addr->sin_addr.s_addr = htonl(INADDR_ANY);
+        return sizeof(struct sockaddr_in);
+    }
+    return 0;
+#else
+    // 従来のgetifaddrs版
+#endif
+\end{lstlisting}
+
+\begin{lstlisting}[caption=if_nametoindex 変更前,label=rand2]
+int ifindex = (int)if_nametoindex(iface);
+setsockopt(... IPV6_MULTICAST_IF ..., &ifindex, ...)
+\end{lstlisting}
+
+\begin{lstlisting}[caption=if_nametoindex 変更後,label=rand3][thbp]]
+#ifdef __wasi__
+    int ifindex = 0;
+#else
+    int ifindex = (int)if_nametoindex(iface);
+#endif
+setsockopt(... IPV6_MULTICAST_IF ..., &ifindex, ...)
+\end{lstlisting}
+
+以上の改変により，network.c は Linux 固有のネットワーク API やマルチキャスト機構に依存しない構成となり，Wasm 実行環境上においても TCP 通信に基づく Zenoh-Pico の基本的なデータ通信が可能となった．
+
+\section{ビルドシステムの設定}
+network.c および system.cの修正を有効に機能させるためには，ソースコードの変更だけでなく，WASI 向けに適切なビルド設定を行う必要がある．特に，WASI 拡張ヘッダの参照設定や，スレッド機構に関する設定は，CMake の構成に直接関係する．次節では，これらの実装変更を反映させるために行った CMakeLists.txt の修正について述べる．
+ WASI 環境では，Linux などのネイティブ環境で提供されるソケット関連 API をそのまま利用することができないため，本研究では WASI 上でのソケット機能を提供する拡張ヘッダ wasi\_socket\_ext.h を導入した．これに伴い，当該ヘッダを参照可能とするため，CMakeLists.txt においてインクルードディレクトリの設定を変更し，WASI 向けビルド時に当該ヘッダが探索対象に含まれるようにした．これにより，WASI 環境において不足するネットワーク機能を補完し，Zenoh-Pico の通信処理をコンパイル可能とした．
+
+また，Zenoh-Pico のビルド設定では通常，スレッド機能の有無を検出するための処理が行われるが，WASI 環境ではスレッド機構が未対応または制約を受ける構成が多く，この検出処理がビルド失敗の要因となる．そこで本研究では，CMAKE\_SYSTEM\_NAME が WASI に一致する場合には CHECK\_THREADS を OFF とする分岐を追加し，スレッド関連機能の検出および有効化を抑制した．これにより，WASI 環境に依存しないビルド構成を実現し，Wasm 向け Zenoh-Pico のビルドの再現性を向上させた．

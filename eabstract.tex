@@ -1,0 +1,9 @@
+% TODO: 英文アブストラクトを以下の{}内に記述（以下はダミーテキスト）
+\newcommand{\eabstract}{
+
+%(Abstract should be about 150--200 words. Following is a sample text.)
+The Cloud-to-Edge Continuum integrates cloud, edge, and end devices into a unified computing environment, but its realization is challenged by strong heterogeneity in CPU architectures, operating systems, and resource constraints. In such environments, both a cross-platform execution layer and a unified communication middleware are required.
+This study focuses on Zenoh, a communication protocol designed for the Cloud-to-Edge Continuum, and investigates the feasibility of executing its lightweight implementation, Zenoh-Pico, on a WebAssembly runtime. We implemented Zenoh-Pico on WebAssembly by modifying its system-dependent components to conform to the WASI environment, and constructed Zenoh-Pico on Wasm using WebAssembly Micro Runtime (WAMR).
+To evaluate its practicality under resource-constrained conditions, we conducted experiments on a Raspberry Pi 4, comparing native Zenoh-Pico, interpreter-based Wasm, and AOT-compiled Wasm implementations. The evaluation measured communication throughput, CPU usage, and resident set size (RSS).
+The results confirm that Zenoh-Pico can operate correctly on a WebAssembly runtime in real network environments. Although the Wasm versions incur higher CPU and memory overheads than the native implementation, the AOT version achieves communication performance and CPU usage close to native execution. These results demonstrate the feasibility of a WebAssembly-based, architecture-independent communication runtime for the Cloud-to-Edge Continuum.
+}

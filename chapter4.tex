@@ -1,0 +1,325 @@
+
+
+\chapter{実験と評価および考察}	% TODO: 章題を記入．題は任意．
+
+%TODO: 章の内容を記入．以下はサンプル．
+この章では本研究で行った実験と評価および考察について述べる．
+
+%出典は昨年度までのWordテンプレートである．
+\section{実験内容}
+\begin{table}[thbp]
+    \centering
+        \begin{tabular}{|l|r|} \hline
+        \textbf{エッジデバイス}  \\ \hline 
+        マシンモデル & Raspberry Pi 4 Model B Rev 1.4 \\ 
+        CPU &
+        \begin{tabular}{r}
+        Broadcom BCM2711, quad-core Cortex-A72 (ARM v8) 64-bit SoC
+        \end{tabular}\\ 
+        メモリ & 8GB \\ 
+        OS &  Ubuntu Server 24.04.3 LTS (64-bit)\\ \hline
+        %\end{tabular}
+        %\begin{tabular}{|l|r|} \hline
+        \textbf{サーバー} & \\ \hline 
+        マシンモデル & SYSTEM\_MANUFACTURER HX90 \\ 
+        CPU &
+        \begin{tabular}{r}
+        AMD Ryzen™ 9 5900HX with Radeon™ Graphics × 16
+        \end{tabular}\\ 
+        メモリ & 32GB \\ 
+        OS &  Ubuntu Server 24.04.3 LTS (64-bit)\\ \hline
+        \textbf{ネットワーク} & \\ \hline
+        %無線LAN（Wi-Fi） & Wi-Fi 6 (802.11ax)，5 GHz帯 \\
+        有線LAN &  100Mbps\\ \hline 
+        
+        \textbf{ソフトウェア} & \\ \hline 
+        
+        Zenoh-Pico & 1.7.2 \\
+        wamr & 2.4.3 \\ \hline
+        \end{tabular}
+    \caption{実験環境}
+\end{table}
+本研究の目的は，WebAssembly 実行環境上で動作する Zenoh / Zenoh-Pico の実用性を，実機・実ネットワーク条件下で検証することである．評価は (1) 通信基盤としての性能 と (2) エッジデバイス上での実行コスト の 2 観点から行う．
+
+
+通信基盤としての性能は，アプリケーションが生成するデータを所望の速度で伝送できるか（帯域ボトルネックの有無）を示すスループットを用いて評価する．Zenoh の性能評価においても スループットは主要指標として用いられている．
+
+%通信基盤としての性能は，アプリケーションが生成するデータを所望の速度で伝送できるか（帯域ボトルネックの有無）を示すスループットと，制御・監視に影響する遅延を表すレイテンシで評価する．Zenoh の性能評価においても スループット と レイテンシ は主要指標として用いられている．
+
+実行コストは，Wasm 実行に伴うオーバーヘッドが CPU 資源とメモリ資源に与える影響を定量化するため，CPU 使用率と RSS を測定する．Wasm を用いた実行環境の評価では，スループットに加えて CPU・メモリ利用率を測定し，実行効率やオーバーヘッドを議論する例がある．
+
+上より，本研究はスループットにより通信としての成立性を，CPU/RSS により成立コストを示すことで，Wasm 上の Zenoh / Zenoh-Pico の実用性を総合的に評価する．計測は，Native実装の Zenoh-Pico，Zenoh-Pico on Wasm（Classic interpreter），および Zenoh-Pico on Wasm（AOT コンパイル）の3形態を対象として行い，エッジデバイスおよびサーバー用途を想定したデバイス上で実施した．
+また，すべての通信は PC 上で動作させた zenoh ルーター（zenohd）を経由して行い，アプリケーション間の直接通信（peer-to-peer 構成）は用いていない．
+本実験では，表6.1に示す実験環境において，以下の4項目について計測を行った．
+ 
+ \begin{itemize}
+\item スループット（単位時間当たりのデータ処理量）
+\item RSS（物理メモリ使用量）
+\item CPU使用率
+\item レイテンシ（データ転送時の遅延）
+\end{itemize}
+
+\subsection{測定方法}
+測定には，Zenoh-Pico標準実装の次のベンチマークプログラムを用いた. 
+
+\begin{itemize}
+\item z\_perf\_tx, z\_perf\_rx（スループット計測）
+\item z\_ping, z\_pong（レイテンシ計測）
+\end{itemize}
+
+上記プログラムをNative実装，Zenoh-Pico on WasmのClassic Interpreter実装, Zenoh-Pico on WasmのAOTコンパイル実装の3形態用いて，エッジデバイス→サーバー用途デバイスとサーバー用途デバイス→エッジデバイスの方向にデータを送信する構成を取り，以下のような性能測定を行った．
+\subsection{スループット測定}
+\texttt{z\_perf\_tx} は指定されたペイロードサイズのデータを連続的に送信し，\texttt{z\_perf\_rx} はこれを購読して受信する．
+本実装では，送信側は複数のペイロードサイズ（大きいサイズから小さいサイズ）について一定時間連続送信を行い，受信側はペイロードサイズごとに受信メッセージ数および経過時間を計測する．
+
+\texttt{z\_perf\_rx} は，受信したデータ長が変化した時点で計測区間を区切り，各サイズに対して受信メッセージ数と計測時間を出力する．
+本研究では，この出力結果に基づき，ペイロードサイズを $L$ [byte]，受信メッセージ数を $N$，計測時間を $T$ [ms] として，
+
+\begin{equation}
+\mathrm{Throughput} = \frac{N \times L \times8}{T\times1000}
+\end{equation}
+
+により受信スループット [Mbps] を算出した．
+
+
+しかし，z\_perf\_tx および z\_perf\_rx は提供状態のデフォルト設定において，接続先がローカルホスト（例：127.0.0.1）や loopback インタフェースに依存した構成となっており，そのままでは異なるホスト間での実験に利用できない．そこで，通信先指定機能（ソースコード6.1，6.3）を以下のように変更した
+
+%変更前のz\_perf\_txは任意の引数を与えた場合，UDPのPeer modeとなり発見，通信を行う．
+%しかし本実装では，技術的制約によりUDPを用いた探索を行うことが出来なくなっている．そこで
+
+変更前の z\_perf\_tx および z\_perf\_rx は，コマンドライン引数が1つ以上与えられた場合に UDP を用いた peer モードで起動し，マルチキャストによる探索を行った後に通信を開始する実装となっている．しかし，本研究で作成した Zenoh-Pico の Wasm 化アプリケーションでは，技術的制約により UDP マルチキャストを用いた探索機構を利用できないため，本実装では両プログラムにおいて peer モードを廃し，TCP を用いた client 構成に統一した．また，コマンドライン引数として接続先 IP アドレスを指定することで，送受信先を動的に選択可能とした．
+\begin{lstlisting}[caption=z\_perf\_tx変更前,label=tx]
+if (argc > 1) {
+        mode = "peer";
+        llocator = "udp/224.0.0.224:7447#iface=lo";
+    } else {
+        mode = "client";
+        clocator = "tcp/127.0.0.1:7447";
+    }
+\end{lstlisting}
+
+\begin{lstlisting}{thbp}[caption=z\_perf\_tx変更後,label=tx]
+if (argc > 1) {
+        mode = "client";
+        clocator = argv[1];
+        llocator = NULL;
+    } else {
+        mode = "client";
+        clocator = "tcp/127.0.0.1:7447";
+    }
+\end{lstlisting}
+
+\begin{lstlisting}[caption=z\_perf\_rx変更前,label=rx]
+if (argc > 1) {
+        mode = "peer";
+        llocator = "udp/224.0.0.224:7447#iface=lo";
+    } else {
+        mode = "client";
+        clocator = "tcp/127.0.0.1:7447";
+    }
+\end{lstlisting}
+
+\begin{lstlisting}[caption=z\_perf\_rx変更後,label=rx2]
+if (argc > 1) {
+        if (strcmp(argv[1], "server") == 0) {
+            mode = "peer";
+            llocator = "tcp/0.0.0.0:7447";
+            clocator = NULL;
+            printf("Mode: Server (Listening on %s)\n", llocator);
+        }
+        else {
+            mode = "client"; 
+            clocator = argv[1]; 
+            llocator = NULL;
+            printf("Mode: Client (Connecting to %s)\n", clocator);
+        }
+    } else {
+        mode = "client";
+        clocator = "tcp/127.0.0.1:7447";
+        printf("Mode: Default (Localhost)\n");
+    }
+\end{lstlisting}
+
+\subsection{RSS, CPU使用率の測定}
+CPU使用率およびメモリ使用量の測定には，/usr/bin/time -v を用いた．
+time -v でのラップによって実行し，プロセス単位でリソース使用状況を取得するのは．z\_perf\_rxを選択した. リソース使用の差が実行形式によって大きくなるため，本実験の中でもっとも負荷のかかるプロセスとして選択した．
+
+CPU使用率には，time が出力する \texttt{Percent of CPU this job got} を用いた．
+この値は，実行時間に対する平均CPU占有率であり，次式で定義される．
+
+\begin{equation}
+\mathrm{CPU\ usage\ [\%]} =
+\frac{T_{\mathrm{user}} + T_{\mathrm{system}}}{T_{\mathrm{elapsed}}} \times 100
+\end{equation}
+
+ここで，$T_{\mathrm{user}}$ は user time，$T_{\mathrm{system}}$ は system time，
+$T_{\mathrm{elapsed}}$ は実行に要した実時間である．
+本研究では，各実装を同一条件で実行し，この平均CPU占有率の差分を
+Wasm化によるオーバーヘッドの指標として用いた．
+
+メモリ使用量には，time が出力する \texttt{Maximum resident set size} をRSSとして用いた．
+RSSは，プロセス実行中に物理メモリ上に常駐した最大メモリ量を表す指標であり，
+各実装間で比較を行った．
+
+\subsection{補助データ}
+
+本節では，スループット評価の補助情報として，\texttt{z\_ping}/\texttt{z\_pong} による往復遅延（RTT）を測定した．
+\texttt{z\_pong} は \texttt{test/ping} を購読し，受信したペイロードをそのまま \texttt{test/pong} に返信する．
+\texttt{z\_ping} は \texttt{test/ping} にペイロードを送信し，\texttt{test/pong} の受信を待つことで送信から応答受信までのRTTを計測する．
+RTTは \texttt{z\_clock\_now()} で取得した時刻を基準に \texttt{z\_clock\_elapsed\_us()} により算出し，単位は $\mu$s とした．
+
+本研究の主目的はスループットの比較であるため，レイテンシ測定は参考値として扱う．
+また，測定は Raspberry Pi からPCへの通信方向に限定して実施しており，通信方向の違い（例：PC$\rightarrow$Raspberry Pi）による差分検討は今後の課題とする．
+各実行では 100 回のRTTを取得し，外れ値の影響を抑えるため，その中央値を当該実行のレイテンシとして用いた．
+
+\section{結果}
+本節では，スループット，CPU使用率，RSS，および補助指標としてのレイテンシ測定結果を示す．
+なお，無線環境での測定ではスループットのばらつきが大きく，Wasm 実装とNative実装の性能差を安定して評価することが困難であった．そのため，本研究では実装差をより正確に比較する目的から，有線環境において取得した測定結果のみを提示する．
+
+
+\paragraph{スループット（Raspberry Pi $\rightarrow$ PC）}
+Raspberry Pi $\rightarrow$ PC 方向のスループットでは，Native，AOT実行においてペイロードサイズの増加に伴いスループットが上昇し，あるサイズ以上で飽和する形状が観測される（図\ref{fig:tp1_rpi_pc}, 図\ref{fig:tp3_rpi_pc}）．
+Classic interpreter では，測定範囲においてスループットがペイロードサイズに対してほぼ単調に増加し，
+Native/AOT に見られるような明確な飽和が現れにくい（図\ref{fig:tp2_rpi_pc}）．これは実行形態のオーバヘッドにより，特にRaspberry Piの処理が律速されている可能性がある．
+
+\begin{figure}[thbp]
+    \centering
+    \includegraphics[width=0.8\textwidth]{picture/raw-raspberrypi_pc.pdf}
+    \caption{スループット - エッジ（Nativetx）→ サーバー}
+    \label{fig:tp1_rpi_pc}
+\end{figure}
+
+\begin{figure}[thbp]
+    \centering
+    \includegraphics[width=0.8\textwidth]{picture/classic-raspberrypi_pc.pdf}
+    \caption{スループット - エッジ（Classictx）→ サーバー}
+    \label{fig:tp2_rpi_pc}
+\end{figure}
+
+\begin{figure}[thbp]
+    \centering
+    \includegraphics[width=0.8\textwidth]{picture/aot-raspberrypi_pc.pdf}
+    \caption{スループット - エッジ（AOTtx）→ サーバー}
+    \label{fig:tp3_rpi_pc}
+\end{figure}
+
+\paragraph{スループット（PC $\rightarrow$ Raspberry Pi）}
+PC $\rightarrow$ Raspberry Pi 方向のスループットにおいても，ペイロードサイズの増加に伴うスループット上昇と飽和が観測される（図\ref{fig1:tp1_pc_rpi}, 図\ref{fig2:tp2_pc_rpi}, 図\ref{fig3:tp3_pc_rpi}）．
+一方で，同一ペイロードサイズにおける相対比較として，Native および AOT は高スループット帯に到達するのに対し，Classic interpreter はこれらに比べて低いスループットに留まる傾向が確認できる（図\ref{fig2:tp2_pc_rpi}）．
+Raspberry Pi $\rightarrow$ PC 時と同様にオーバーヘッドにより，Raspberry Piの処理が律速されている可能性がある．
+
+
+\begin{figure}[thbp]
+    \centering
+    \includegraphics[width=0.8\textwidth]{picture/raw-pc_raspberrypi.pdf}
+    \caption{スループット - サーバー（Nativetx）→ エッジ}
+    \label{fig1:tp1_pc_rpi}
+\end{figure}
+
+\begin{figure}[thbp]
+    \centering
+    \includegraphics[width=0.8\textwidth]{picture/classic-pc_raspberrypi.pdf}
+    \caption{スループット - サーバー（Classictx）→ エッジ}
+    \label{fig2:tp2_pc_rpi}
+\end{figure}
+
+\begin{figure}[thbp]
+    \centering
+    \includegraphics[width=0.8\textwidth]{picture/aot-pc_raspberrypi.pdf}
+    \caption{スループット - サーバー（AOTtx）→ エッジ}
+    \label{fig3:tp3_pc_rpi}
+\end{figure}
+
+\paragraph{CPU使用率}
+図\ref{fig:cpu_pc} にPC側のCPU使用率，図\ref{fig:cpu_rpi} にRaspberry Pi側のCPU使用率を示す．
+PC側では，いずれの実行形態（Native / Classic interpreter / AOT）においてもCPU使用率はおおむね100\%前後から120\%程度の範囲に分布しており，大きな乖離は見られない．一方で，同一の実行形態内で比較すると，AOTが最も高く，Nativeがそれに続き，Classic interpreterが最も低い傾向が確認できる（図\ref{fig:cpu_pc}）．
+
+Raspberry Pi側では，PC側の図より広い目盛り範囲（0--250\%）で示されており，実行形態間の差がより明確に現れている．具体的には，いずれの実行形態においてもClassic interpreterが最も高く，AOTがそれに続き，Nativeが最も低い（図\ref{fig:cpu_rpi}）．
+また，Raspberry Pi側のCPU使用率は全体としてPC側より高い範囲に位置していることが図から読み取れる．
+
+\begin{figure}[thbp]
+    \centering
+    \includegraphics[width=0.8\textwidth]{picture/cpu_pc.pdf}
+    \caption{CPU使用率 PC}
+    \label{fig:cpu_pc}
+\end{figure}
+
+\begin{figure}[thbp]
+    \centering
+    \includegraphics[width=0.8\textwidth]{picture/cpu_raspberrypi.pdf}
+    \caption{CPU使用率 Raspberry Pi}
+    \label{fig:cpu_rpi}
+\end{figure}
+
+\paragraph{RSS}
+図\ref{fig:rss_pc} にPC側のRSS，図\ref{fig:rss_rpi} にRaspberry Pi側のRSSを示す．
+PC側では，NativeのRSSが他の実行形態に比べて顕著に小さく，Classic interpreterおよびAOTはNativeより大きい値を示している（図\ref{fig:rss_pc}）．
+また，Classic interpreter と AOT のRSSは互いに近い水準にあり，実行形態間で大きな差は見られない．
+
+Raspberry Pi側でも同様に，NativeのRSSが最も小さく，Classic interpreter と AOT はNativeより大きい値を示す（図\ref{fig:rss_rpi}）．
+Classic interpreter と AOT のRSSは1万kB台の近い値として描かれており，両者の差は小さい．
+以上より，RSSはPC側・Raspberry Pi側のいずれにおいても，Nativeが最小，Classic interpreter と AOT がそれより大きいという相対関係が確認できる．
+
+\begin{figure}[thbp]
+    \centering
+    \includegraphics[width=0.8\textwidth]{picture/rss_pc.pdf}
+    \caption{RSS PC}
+    \label{fig:rss_pc}
+\end{figure}
+
+\begin{figure}[thbp]
+    \centering
+    \includegraphics[width=0.8\textwidth]{picture/rss_raspberrypi.pdf}
+    \caption{RSS Raspberry Pi}
+    \label{fig:rss_rpi}
+\end{figure}
+
+\paragraph{レイテンシ（RTT）}
+図\ref{fig:latency} に \texttt{z\_ping}/\texttt{z\_pong} によるRTTの測定結果を示す．
+図\ref{fig:latency} では，\texttt{z\_ping} の実行形態（Native / Classic interpreter / AOT）ごとに，
+\texttt{z\_pong} の実行形態に対応した3本の棒を示しており，RTT($\mu$s)を比較できる．
+図から，RTTは概ね2つのレンジに現れており，低RTT側はおよそ200--260\,$\mu$s付近，
+高RTT側はおよそ550--580\,$\mu$s付近に位置している（図\ref{fig:latency}）．
+また，\texttt{z\_ping} の実行形態を変えても，これらのレンジが共通して観測される．
+
+\begin{figure}[thbp]
+    \centering
+    \includegraphics[width=0.8\textwidth]{picture/latency.pdf}
+    \caption{レイテンシ-エッジ → サーバー}
+    \label{fig:latency}
+\end{figure}
+
+
+
+
+
+
+\section{まとめ}
+本節では，これまでに示したスループット特性，CPU使用率，およびRSSの測定結果に基づき，
+Zenoh-Pico on Wasm の実用可能性について整理する．
+
+まず動作成立性の観点から，Raspberry Pi 上において Zenoh-Pico on Wasm を用いた送受信が双方向で成立し，
+各条件下で連続的な通信測定が実行可能であることを確認した．
+これは，WebAssembly 実行環境上においても Zenoh-Pico が実機・実ネットワーク環境で動作可能であることを示している．
+
+
+通信基盤としての性能については，Raspberry Pi $\rightarrow$ PC および PC $\rightarrow$ Raspberry Pi のいずれの方向においても，
+ペイロードサイズの増加に伴ってスループットが上昇し，ある領域で飽和するという基本的な傾向が観測された．
+また，実行形態間の比較では，Native と AOT のスループット特性が近い区間が確認できる一方，
+Classic interpreter は特に PC $\rightarrow$ Raspberry Pi 方向で Native/AOT に比べて低いスループットに留まる傾向が観測された．
+以上より，本研究の測定条件において，AOT 実行は通信性能の観点で Native と近い挙動を示す場合があることが確認できる．
+
+実行コストの観点では，RSSはPC側・Raspberry Pi側のいずれにおいても Native が最小であり，
+Wasm 系（Classic interpreter / AOT）は Native より大きい値を示した．
+特に Raspberry Pi 側では，Wasm 系のRSSが約 11\,MB台の水準で観測され，
+Native に比べて増加は見られるものの，Raspberry Pi の搭載RAM容量に対しては小さい割合に収まっている．
+したがって，本研究条件の範囲では，メモリ資源が直ちに運用上の制約となる状況は観測されなかった．
+
+CPU使用率については，PC側では実行形態間の差が比較的小さい範囲に収まる一方，
+Raspberry Pi側では実行形態間の差がより明確に現れ，Classic interpreter が最も高く，AOT がそれに続き，Native が最も低いという相対関係が観測された．
+この結果は，Wasm 実行方式の違いがエッジデバイス側のCPU負荷に影響することを示している．
+
+以上の結果より，本研究で対象とした Raspberry Pi クラスのエッジデバイスおよび評価条件において，
+Zenoh-Pico on Wasm は通信が成立し，本研究の評価環境として実行可能であることが確認された．
+これにより，本研究の範囲においては，
+Zenoh-Pico on Wasm がエッジデバイス上で動作可能な通信実行環境としての実用可能性を有することを示す結果が得られた．

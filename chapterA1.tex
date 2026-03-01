@@ -1,0 +1,86 @@
+\chapter*{付録}	% TODO: 章題を記入．題は任意．
+
+%TODO: 章の内容を記入．以下はサンプル．
+下記に環境構築の手順を記載する. 
+
+\begin{lstlisting}[caption=git，wasi-sdkインストール,label=tx]{thbp}
+#好きなディレクトリで
+git clone https://github.com/oss-fun/zenoh-wasm2.git
+cd zenoh_wasm2/
+
+wget https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-20/wasi-sdk-20.0-linux.tar.gz
+tar xvf wasi-sdk-20.0-linux.tar.gz
+export WASI_SDK_PATH=$(pwd)/wasi-sdk-20.0
+\end{lstlisting}
+
+\begin{lstlisting}[caption=wamrインストール,label=tx]{thbp}
+# ビルドディレクトリへ移動
+cd wasm-micro-runtime/product-mini/platforms/linux
+mkdir build && cd build
+
+# 通信とスレッドを有効化してビルド設定
+cmake .. \
+		-DWAMR_BUILD_LIB_WASI_THREADS=1 \
+		-DWAMR_BUILD_THREAD_MGR=1 \
+		-DWAMR_BUILD_CR=1 \
+		-DWAMR_BUILD_LIB_PTHREAD=1 \
+		-DWAMR_BUILD_LIB_SOCKET=1 \
+		-DWAMR_BUILD_MULTI_MODULE=1 \
+		-DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+
+# コンパイル
+make
+
+# 生成されたランタイムのパスを記録しておくと便利です
+export IWASM=$(pwd)/iwasm
+\end{lstlisting}
+
+\begin{lstlisting}[caption=wasi-libcインストール,label=tx]{thbp}
+# 1. 作業用ディレクトリに移動
+cd ~/zenoh_wasm2
+
+# 2. wasi-libc のソースコードをダウンロード
+git clone https://github.com/WebAssembly/wasi-libc.git
+cd wasi-libc
+
+# 3. コンパイラのパスを変数に設定（間違い防止のため）
+export WASI_SDK_PATH=~/zenoh_wasm2/wasi-sdk-20.0
+export CC=${WASI_SDK_PATH}/bin/clang
+export AR=${WASI_SDK_PATH}/bin/llvm-ar
+export NM=${WASI_SDK_PATH}/bin/llvm-nm
+
+# 4. スレッド有効版としてビルド
+# THREAD_MODEL=posix が重要です。これで pthread が有効になります。
+make -j8 \
+  CC=$CC \
+  AR=$AR \
+  NM=$NM \
+  THREAD_MODEL=posix \
+  INSTALL_DIR=$(pwd)/sysroot
+    
+# 5. 完成したライブラリの場所を記録
+# (現在のフォルダの中に sysroot というフォルダができているはずです)
+export CUSTOM_SYSROOT=$(pwd)/sysroot
+
+#デフォルトがlibの中のwasm32-wasiを見に行く設定らしいので名前を変える
+cd wasi-libc/sysroot/lib
+cp -r wasm32-wasi-threads wasm32-wasi
+\end{lstlisting}
+
+\begin{lstlisting}[caption=Zenoh-Picoビルド,label=tx]{thbp}
+#zenoh-picoのビルド
+cmake ..     -DCMAKE_TOOLCHAIN_FILE=${WASI_SDK_PATH}/share/cmake/wasi-sdk.cmake   \
+	 -DWASI_SDK_PREFIX=${WASI_SDK_PATH}    \
+	 -DCMAKE_C_COMPILER=${WASI_SDK_PATH}/bin/clang   \
+	 -DCMAKE_CXX_COMPILER=${WASI_SDK_PATH}/bin/clang++   \
+	 -DCMAKE_SYSROOT=${CUSTOM_SYSROOT}     \
+	 -DBUILD_SHARED_LIBS=OFF     \
+	 -DBUILD_EXAMPLES=ON     \
+	 -DBUILD_TESTING=ON     \
+	 -DCMAKE_C_STANDARD=11     \
+	 -DCMAKE_BUILD_TYPE=Release     \
+	 -DCMAKE_C_FLAGS="-pthread -D_WASI_EMULATED_SIGNAL"     \
+	 -DCMAKE_CXX_FLAGS="-pthread -D_WASI_EMULATED_SIGNAL"     \
+	 -DCMAKE_EXE_LINKER_FLAGS="-pthread -Wl,--import-memory -Wl,--export-memory -Wl,--max-memory=268435456 -Wl,--shared-memory"
+\end{lstlisting}
+
